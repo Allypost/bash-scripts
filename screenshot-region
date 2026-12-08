@@ -6,35 +6,41 @@ if [ -n "${DEBUG:-}" ]; then
   set -x
 fi
 
-declare -a KILL_PIDS
-declare -a WAIT_PIDS
+hyprpicker_pid=
+screenshot=
 IS_WAYLAND=0
 IS_HYPRLAND=0
 
 function main() {
   deduce-runtime
 
-  POSTPROCESS_CMD="cat"
   if [ "$IS_HYPRLAND" -eq 1 ]; then
     # Freeze screens until screen is captured
     hyprpicker --render-inactive --no-zoom &
+    hyprpicker_pid=$!
     sleep 0.2
-    local hyprpicker_pid="$!"
-    KILL_PIDS+=("$hyprpicker_pid")
   fi
 
   if [ "$IS_WAYLAND" -eq 1 ]; then
+    local -a postprocess_cmd
     if command -v satty &>/dev/null; then
-      POSTPROCESS_CMD="satty -f - --fullscreen current-screen --copy-command wl-copy --font-family 'IosevkAllyP' --actions-on-enter 'save-to-clipboard'"
+      postprocess_cmd=(satty -f - --fullscreen current-screen --copy-command wl-copy --font-family IosevkAllyP --actions-on-enter save-to-clipboard)
     elif command -v swappy &>/dev/null; then
-      POSTPROCESS_CMD="swappy -f -"
+      postprocess_cmd=(swappy -f -)
     else
-      POSTPROCESS_CMD="wl-copy --type image/png"
+      postprocess_cmd=(wl-copy --type image/png)
     fi
 
-    local geometry="$(slurp -d)"
+    local geometry
+    geometry="$(slurp -d)" || return 0
+    [[ -n "$geometry" ]] || return 0
     sleep 0.2
-    grim -g "$geometry" - | eval "$POSTPROCESS_CMD" &
+
+    # Finish capturing while the freeze overlay is still visible.
+    screenshot="$(mktemp)"
+    grim -g "$geometry" - >"$screenshot"
+    unfreeze
+    "${postprocess_cmd[@]}" <"$screenshot"
   else
     /usr/bin/flameshot gui
   fi
@@ -50,19 +56,20 @@ function deduce-runtime() {
   fi
 }
 
-trap cleanup EXIT
-
-function cleanup() {
-  for pid in "${KILL_PIDS[@]}"; do
-    kill "$pid" || continue
-    wait -f "$pid" >/dev/null 2>&1 || true
-  done
-
-  for pid in "${WAIT_PIDS[@]}"; do
-    wait -f "$pid" >/dev/null 2>&1 || true
-  done
-
-  exit 0
+function unfreeze() {
+  if [[ -n "$hyprpicker_pid" ]]; then
+    kill "$hyprpicker_pid" 2>/dev/null || true
+    wait "$hyprpicker_pid" 2>/dev/null || true
+    hyprpicker_pid=
+  fi
 }
 
+function cleanup() {
+  unfreeze
+  if [[ -n "$screenshot" ]]; then
+    rm -f -- "$screenshot"
+  fi
+}
+
+trap cleanup EXIT
 main "$@"
